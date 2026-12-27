@@ -33,7 +33,7 @@
   function buildCard() {
     var W = 1240, pad = 64, lineH = 46, headH = 210, footH = 210;
     var rows = cutRows();
-    var perCol = 26, cols = Math.max(1, Math.ceil(rows.length / perCol));
+    var perCol = 20, cols = rows.length > 18 ? 2 : 1;
     var rowsPerCol = Math.ceil(rows.length / cols) || 1;
     var tableH = 70 + rowsPerCol * lineH;
     var H = headH + 200 + tableH + footH;
@@ -84,24 +84,36 @@
     y += 44;
 
     var colW = (W - pad * 2) / cols;
+    function fit(t, maxW) {
+      t = String(t == null ? '' : t);
+      if (g.measureText(t).width <= maxW) return t;
+      while (t.length > 1 && g.measureText(t + '…').width > maxW) t = t.slice(0, -1);
+      return t + '…';
+    }
     for (var col = 0; col < cols; col++) {
-      var cx = W - pad - col * colW;
+      var inner = colW - 34;
+      var x1 = W - pad - col * colW;
+      var x2 = x1 - inner * 0.26;
+      var x3 = x2 - inner * 0.40;
+      var x4 = x3 - inner * 0.24;
       var start = col * rowsPerCol;
       var slice = rows.slice(start, start + rowsPerCol);
       var ry = y;
-      g.font = font('700', 22); g.fillStyle = '#7a857f';
-      g.fillText('الوحدة', cx, ry); g.fillText('القطعة', cx - 190, ry);
-      g.fillText('المقاس', cx - 400, ry); g.fillText('العدد', cx - 520, ry);
-      ry += 32;
-      g.strokeStyle = '#ece8df'; g.beginPath(); g.moveTo(cx, ry); g.lineTo(cx - colW + 20, ry); g.stroke();
-      ry += 26;
-      g.font = font('400', 22);
+      g.font = font('700', 21); g.fillStyle = '#7a857f';
+      g.fillText('الوحدة', x1, ry);
+      g.fillText('القطعة', x2, ry);
+      g.fillText('المقاس', x3, ry);
+      g.fillText('العدد', x4, ry);
+      ry += 30;
+      g.strokeStyle = '#ece8df'; g.beginPath(); g.moveTo(x1, ry); g.lineTo(x1 - inner, ry); g.stroke();
+      ry += 24;
+      g.font = font('400', 20);
       slice.forEach(function (r) {
         g.fillStyle = '#1b2623';
-        g.fillText(r[0], cx, ry);
-        g.fillText(r[1], cx - 190, ry);
-        g.fillText(r[2], cx - 400, ry);
-        g.fillText(r[3], cx - 520, ry);
+        g.fillText(fit(r[0], inner * 0.24), x1, ry);
+        g.fillText(fit(r[1], inner * 0.38), x2, ry);
+        g.fillText(fit(r[2], inner * 0.23), x3, ry);
+        g.fillText(fit(r[3], inner * 0.10), x4, ry);
         ry += lineH;
       });
     }
