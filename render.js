@@ -1,102 +1,136 @@
-/* Realistic-image button: free, keyless image route (no card, no API key).
-   Wraps window.fetch so the page's own /api/render call is answered here.
-   The design itself is untouched: this file only supplies the picture. */
+/* Realistic-image button: image-to-image.
+   Takes the picture the page already rendered of HIS design (the canvas crop it posts to
+   /api/render) and sends it to a free FLUX Kontext space on Hugging Face, so the layout,
+   units and colours come back as a photo of the same kitchen.
+   Falls back to a free text-to-image service only if the edit route fails. */
 (function () {
-  var LAYOUT = {
-    straight: 'straight single-wall layout',
-    'l-right': 'L-shaped layout',
-    'l-left': 'L-shaped layout',
-    'u-shape': 'U-shaped layout',
-    curved: 'curved corner layout'
-  };
-  var STYLE = {
-    gloss: 'high-gloss acrylic cabinet fronts',
-    matte: 'matte modern cabinet fronts',
-    frame: 'black aluminium-framed glass doors',
-    wood: 'wood-effect khashmonium cabinet fronts'
-  };
-  function colorWord(hex) {
-    try {
-      var h = (hex || '').replace('#', '');
-      var r = parseInt(h.substr(0, 2), 16), g = parseInt(h.substr(2, 2), 16), b = parseInt(h.substr(4, 2), 16);
-      var mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
-      if (mx < 55) return 'matte black';
-      if (d < 16) return mx > 205 ? 'pure white' : (mx > 150 ? 'light grey' : 'graphite grey');
-      if (r >= g && g >= b) return (mx > 185 && d > 45) ? 'warm beige' : 'warm walnut brown';
-      if (b >= r && b >= g) return mx > 175 ? 'pale blue' : 'navy blue';
-      if (g >= r && g >= b) return mx > 170 ? 'sage green' : 'deep forest green';
-      return 'light grey';
-    } catch (e) { return 'light grey'; }
-  }
-  function buildPrompt() {
-    var s = {};
-    try { if (typeof state !== 'undefined' && state) s = state; } catch (e) {}
-    var p = ['Photorealistic interior photograph of a modern aluminium kitchen, professional architectural interior photography, eye-level view, sharp focus'];
-    p.push(LAYOUT[s.layout] || 'straight single-wall layout');
-    p.push(STYLE[s.doorStyle] || 'high-gloss cabinet fronts');
-    p.push(colorWord(s.baseColor) + ' lower cabinet fronts');
-    if (s.twoTone && s.upperColor) p.push(colorWord(s.upperColor) + ' upper cabinets');
-    p.push('slim aluminium frames, handle-less gola profile, built-in oven and hob, tall fridge column');
-    p.push('polished granite worktop, glossy ceramic wall tiles, warm LED strip under the wall cabinets, soft natural daylight from a side window, realistic shadows and reflections');
-    p.push('clean and empty room, no people, no text, no watermark');
-    return p.join(', ');
-  }
+  if (window.__renderPatch) return;
+  window.__renderPatch = true;
+
+  var SPACE = 'https://black-forest-labs-flux-1-kontext-dev.hf.space';
+  var PROMPT = 'Turn this 3D kitchen design into a photorealistic interior photograph. ' +
+    'Keep exactly the same layout, the same unit positions and widths, the same appliance placement and the same colours. ' +
+    'Aluminium cabinet frames, stone worktop, glossy wall tiles, warm LED strip lighting, soft daylight, realistic shadows and reflections. ' +
+    'Professional interior photography, no people, no text, no watermark.';
+
   function json(obj, status) {
     return new Response(JSON.stringify(obj), { status: status, headers: { 'content-type': 'application/json' } });
   }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function toDataUrl(blob) {
-    return new Promise(function (resolve, reject) {
+    return new Promise(function (res, rej) {
       var fr = new FileReader();
-      fr.onload = function () { resolve(fr.result); };
-      fr.onerror = reject;
+      fr.onload = function () { res(fr.result); };
+      fr.onerror = rej;
       fr.readAsDataURL(blob);
     });
   }
-  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   var originalFetch = window.fetch.bind(window);
 
-  async function pollinations(prompt, seed) {
-    var u = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(prompt) +
-      '?width=1024&height=768&nologo=true&seed=' + seed +
-      '&referrer=kitchen-studio&model=flux';
-    var r = await originalFetch(u, { mode: 'cors', cache: 'no-store' });
-    if (!r.ok) throw new Error('pollinations ' + r.status);
-    var b = await r.blob();
-    if (!b || b.size < 3000) throw new Error('pollinations empty');
-    return b;
+  function base64ToBlob(b64, mime) {
+    var bin = atob(b64);
+    var len = bin.length;
+    var bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: mime || 'image/jpeg' });
   }
-  async function a0(prompt) {
-    var u = 'https://api.a0.dev/assets/image?text=' + encodeURIComponent(prompt) + '&aspect=16:9&seed=' + Math.floor(Math.random() * 9999);
-    var r = await originalFetch(u, { mode: 'cors', cache: 'no-store', redirect: 'follow' });
-    if (!r.ok) throw new Error('a0 ' + r.status);
-    var b = await r.blob();
-    if (!b || b.size < 3000) throw new Error('a0 empty');
-    return b;
+
+  async function editImage(b64) {
+    var blob = base64ToBlob(b64, 'image/jpeg');
+    var fd = new FormData();
+    fd.append('files', blob, 'design.jpg');
+    var upRes = await originalFetch(SPACE + '/gradio_api/upload?upload_id=' + Math.random().toString(36).slice(2), { method: 'POST', body: fd });
+    if (!upRes.ok) throw new Error('upload ' + upRes.status);
+    var upJson = await upRes.json();
+    var path = Array.isArray(upJson) ? upJson[0] : (upJson && upJson[0]);
+    if (!path) throw new Error('upload empty');
+
+    var callRes = await originalFetch(SPACE + '/gradio_api/call/infer', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ data: [{ path: path, meta: { _type: 'gradio.FileData' } }, PROMPT, 0, true, 2.5, 28] })
+    });
+    if (!callRes.ok) throw new Error('call ' + callRes.status);
+    var callJson = await callRes.json();
+    var eid = callJson && callJson.event_id;
+    if (!eid) throw new Error('no event');
+
+    var url = null;
+    for (var i = 0; i < 45 && !url; i++) {
+      await sleep(2000);
+      var r = await originalFetch(SPACE + '/gradio_api/call/infer/' + eid);
+      if (!r.ok) continue;
+      var txt = await r.text();
+      var m = txt.match(/event:\s*complete[\s\S]*?data:\s*(\[[\s\S]*?\])/);
+      if (m) {
+        try {
+          var payload = JSON.parse(m[1]);
+          var first = payload && payload[0];
+          url = (first && (first.url || (first[0] && first[0].url))) || null;
+        } catch (e) {}
+        if (!url) throw new Error('no image in result');
+        break;
+      }
+      var err = txt.match(/event:\s*error[\s\S]*?data:\s*("[^"]*")/);
+      if (err) throw new Error('space error');
+    }
+    if (!url) throw new Error('timeout');
+    var imgRes = await originalFetch(url);
+    if (!imgRes.ok) throw new Error('download ' + imgRes.status);
+    return await toDataUrl(await imgRes.blob());
+  }
+
+  async function textFallback() {
+    var p = 'Photorealistic interior photograph of a modern aluminium kitchen, professional architectural interior photography, ' +
+      'glossy cabinet fronts, stone worktop, warm LED lighting, soft daylight, no people, no text, no watermark';
+    var u = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(p) +
+      '?width=1024&height=768&nologo=true&seed=' + Math.floor(Math.random() * 999999) + '&referrer=kitchen-studio';
+    var r = await originalFetch(u, { mode: 'cors', cache: 'no-store' });
+    if (!r.ok) throw new Error('text ' + r.status);
+    return await toDataUrl(await r.blob());
   }
 
   window.fetch = function (input, init) {
     var url = (typeof input === 'string') ? input : ((input && input.url) || '');
     if (url.indexOf('/api/render') === -1) return originalFetch(input, init);
     return (async function () {
-      var prompt = buildPrompt();
-      var seed = Math.floor(Math.random() * 999999);
-      var blob = null;
-      try { blob = await pollinations(prompt, seed); }
-      catch (e1) {
-        try { await sleep(6000); blob = await pollinations(prompt, seed + 1); }
-        catch (e2) {
-          try { blob = await a0(prompt); }
-          catch (e3) {
-            return json({ error: 'خدمة الصور مشغولة دلوقتي، جرّب تاني بعد دقيقة' }, 502);
-          }
-        }
-      }
+      var b64 = null;
+      try { var body = init && init.body ? JSON.parse(init.body) : null; b64 = body && body.image; } catch (e) {}
+      if (!b64) return json({ error: 'لم يتم تجهيز صورة التصميم، جرّب تاني' }, 400);
       try {
-        var dataUrl = await toDataUrl(blob);
-        return json({ image: dataUrl, mode: 'text-to-image' }, 200);
-      } catch (e) {
-        return json({ error: 'تعذر تجهيز الصورة، جرّب تاني' }, 502);
+        var dataUrl = await editImage(b64);
+        return json({ image: dataUrl, mode: 'image-to-image' }, 200);
+      } catch (e1) {
+        try {
+          var alt = await textFallback();
+          return json({ image: alt, mode: 'text-to-image' }, 200);
+        } catch (e2) {
+          return json({ error: 'خدمة الصور مشغولة دلوقتي، جرّب تاني بعد دقيقة' }, 502);
+        }
       }
     })();
   };
+
+  /* a download control for the picture, added to his lightbox without touching its markup */
+  function addDownload() {
+    var lb = document.getElementById('lightbox');
+    if (!lb || lb.dataset.dl) return;
+    lb.dataset.dl = '1';
+    var btn = document.createElement('a');
+    btn.textContent = 'نزّل الصورة';
+    btn.style.cssText = 'position:absolute;bottom:18px;left:50%;transform:translateX(-50%);background:#123f36;color:#fff;' +
+      'padding:12px 22px;border-radius:999px;font:inherit;font-weight:700;text-decoration:none;z-index:2';
+    lb.appendChild(btn);
+    var im = lb.querySelector('img');
+    btn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      var a = document.createElement('a');
+      a.href = im.src;
+      a.download = 'مطبخ-واقعي-' + Date.now() + '.jpg';
+      document.body.appendChild(a); a.click(); a.remove();
+    });
+    im.addEventListener('click', function (ev) { ev.stopPropagation(); });
+  }
+  document.addEventListener('click', function () { setTimeout(addDownload, 60); }, true);
+  setInterval(addDownload, 1500);
 })();
