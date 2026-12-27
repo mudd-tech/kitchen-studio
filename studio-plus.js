@@ -212,6 +212,26 @@
     });
   }
 
+  function polishRenderer() {
+    try {
+      if (typeof renderer === 'undefined' || !renderer || typeof THREE === 'undefined') return;
+      renderer.outputEncoding = THREE.sRGBEncoding;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.needsUpdate = true;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      if (typeof scene !== 'undefined' && scene) {
+        scene.traverse(function (o) {
+          if (o.isMesh && o.material) {
+            var mats = Array.isArray(o.material) ? o.material : [o.material];
+            mats.forEach(function (m) { m.envMapIntensity = 1.15; m.needsUpdate = true; });
+          }
+        });
+      }
+    } catch (e) {}
+  }
+
   function boot() {
     var bar = document.createElement('div');
     bar.style.cssText = 'position:fixed;inset-inline:12px;bottom:64px;z-index:55;display:flex;gap:8px;justify-content:center;pointer-events:none';
@@ -221,6 +241,8 @@
     document.body.appendChild(bar);
     bar.querySelector('#ksExport').onclick = function () { try { download(); } catch (e) { alert('تعذر تصدير الصورة: ' + e.message); } };
     bar.querySelector('#ksLib').onclick = panel;
+    polishRenderer();
+    setTimeout(polishRenderer, 1200);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
